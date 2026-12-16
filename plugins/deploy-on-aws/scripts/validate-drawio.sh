@@ -50,7 +50,21 @@ fi
 # Step 0: Run post-processing fixers BEFORE validation
 # This fixes badge overlaps, external actor placement, and legend sizing
 # timeout prevents runaway processes from blocking the hook indefinitely
-POST_RESULT=$(timeout 10 python3 "$SCRIPT_DIR/lib/post_process_drawio.py" "$FILE_PATH" 2>&1) || true
+POST_STATUS=0
+POST_RESULT=$(timeout 10 python3 "$SCRIPT_DIR/lib/post_process_drawio.py" "$FILE_PATH" 2>&1) || POST_STATUS=$?
+if [[ "$POST_STATUS" -ne 0 ]]; then
+    # Say plainly that the fixers did not finish, so a later VALIDATION PASSED is
+    # not read as "post-processed and valid". Output is dropped on failure: a crash at
+    # import prints a traceback with file paths, which post_process_drawio.py's own
+    # handler deliberately keeps out of the agent context.
+    if [[ "$POST_STATUS" -eq 124 ]]; then
+        POST_REASON="timed out after 10 seconds"
+    else
+        POST_REASON="exited with status ${POST_STATUS}"
+    fi
+    POST_RESULT="POST-PROCESSING FAILED: the layout fixers ${POST_REASON}, so the file was not post-processed. \
+Run scripts/lib/post_process_drawio.py from the deploy-on-aws plugin on the file to see the error."
+fi
 
 # Step 1: Run the Python validator on the post-processed file
 VALIDATE_RESULT=$(timeout 10 python3 "$SCRIPT_DIR/lib/validate_drawio.py" "$FILE_PATH" 2>&1) || true
@@ -67,7 +81,10 @@ fi
 
 # Build the response message
 FULL_RESULT=""
-if [[ -n "$POST_RESULT" ]] && [[ "$POST_RESULT" != *"no changes needed"* ]]; then
+if [[ "$POST_STATUS" -ne 0 ]]; then
+    FULL_RESULT="${POST_RESULT}
+"
+elif [[ -n "$POST_RESULT" ]] && [[ "$POST_RESULT" != *"no changes needed"* ]]; then
     FULL_RESULT="POST-PROCESSING: ${POST_RESULT}
 "
 fi
